@@ -1,7 +1,6 @@
 package io.paradaux.hibernia.framework.usher;
 
 import io.papermc.paper.dialog.DialogResponseView;
-import io.papermc.paper.registry.data.dialog.action.DialogActionCallback;
 import io.paradaux.hibernia.framework.exceptions.NotFoundException;
 import io.paradaux.hibernia.framework.usher.annotations.Action;
 import io.paradaux.hibernia.framework.usher.annotations.Dialog;
@@ -13,20 +12,25 @@ import io.paradaux.hibernia.framework.usher.render.DialogRenderer;
 import io.paradaux.hibernia.framework.usher.spi.DialogHandler;
 import io.paradaux.hibernia.framework.usher.spi.InputBinder;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Server;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -167,6 +171,7 @@ class DialogManagerTest {
     private BukkitScheduler scheduler;
     private Logger logger;
     private Player player;
+    private PluginManager pluginManager;
     private TestDialog handler;
     private FindModel model;
     private DialogManager manager;
@@ -186,6 +191,9 @@ class DialogManagerTest {
         when(plugin.getLogger()).thenReturn(logger);
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.isPrimaryThread()).thenReturn(true);
+        pluginManager = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(pluginManager);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
 
         manager = new DialogManager(plugin, Set.of(handler), Set.of(), renderer);
     }
@@ -280,7 +288,7 @@ class DialogManagerTest {
         // craft a click on the "explode" action by building the callback directly
         ButtonSpec explode = ButtonSpec.action(Text.key("x"), "explode");
         m.open(player, BlowUpDialog.class, null);
-        renderer.callbacks.apply(explode).accept(mock(DialogResponseView.class), player);
+        fire(m, renderer.idFor(explode), mock(DialogResponseView.class));
 
         verify(logger).log(eq(Level.SEVERE), anyString(), any(Throwable.class));
         verify(player, org.mockito.Mockito.atLeastOnce()).sendMessage(any(Component.class));
@@ -341,15 +349,19 @@ class DialogManagerTest {
     }
 
     private void clickAction(String action, DialogResponseView view) {
-        renderer.click(find(renderer.last(), ButtonSpec.Kind.ACTION, action), view);
+        fire(manager, renderer.idFor(find(renderer.last(), ButtonSpec.Kind.ACTION, action)), view);
     }
 
     private void clickOpen(String screen, DialogResponseView view) {
-        renderer.click(find(renderer.last(), ButtonSpec.Kind.OPEN, screen), view);
+        fire(manager, renderer.idFor(find(renderer.last(), ButtonSpec.Kind.OPEN, screen)), view);
     }
 
     private void clickClose(DialogResponseView view) {
-        renderer.click(find(renderer.last(), ButtonSpec.Kind.CLOSE, null), view);
+        fire(manager, renderer.idFor(find(renderer.last(), ButtonSpec.Kind.CLOSE, null)), view);
+    }
+
+    private void fire(DialogManager m, Key id, DialogResponseView view) {
+        m.onCustomClick(ClickEvents.click(player, id, view));
     }
 
     private static ButtonSpec find(DialogView view, ButtonSpec.Kind kind, String target) {
@@ -363,7 +375,8 @@ class DialogManagerTest {
 
     static final class RecordingRenderer implements DialogRenderer {
         final List<DialogView> shown = new ArrayList<>();
-        Function<ButtonSpec, DialogActionCallback> callbacks;
+        Function<ButtonSpec, Key> clickIds;
+        final Map<ButtonSpec, Key> bound = new IdentityHashMap<>();
         Function<Text, Component> text;
         Audience viewer;
         int closes;
@@ -371,11 +384,15 @@ class DialogManagerTest {
         @Override
         public void show(Audience viewer, DialogView view,
                          Function<Text, Component> text,
-                         Function<ButtonSpec, DialogActionCallback> callbacks) {
+                         Function<ButtonSpec, Key> clickIds) {
             this.viewer = viewer;
             this.shown.add(view);
             this.text = text;
-            this.callbacks = callbacks;
+            this.clickIds = clickIds;
+            this.bound.clear();
+            // Bind every rendered button up front, exactly as PaperDialogRenderer does.
+            view.buttons().forEach(b -> bound.put(b, clickIds.apply(b)));
+            if (view.exitButton() != null) bound.put(view.exitButton(), clickIds.apply(view.exitButton()));
         }
 
         @Override
@@ -387,8 +404,10 @@ class DialogManagerTest {
             return shown.get(shown.size() - 1);
         }
 
-        void click(ButtonSpec button, DialogResponseView view) {
-            callbacks.apply(button).accept(view, viewer);
+        /** The click id for a rendered button; a spec not on the screen is bound into the live session. */
+        Key idFor(ButtonSpec button) {
+            Key id = bound.get(button);
+            return id != null ? id : clickIds.apply(button);
         }
     }
 }

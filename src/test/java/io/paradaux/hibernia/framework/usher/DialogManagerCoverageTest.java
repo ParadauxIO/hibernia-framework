@@ -5,7 +5,6 @@ import com.google.inject.Injector;
 import com.google.inject.Key;
 import com.google.inject.Provider;
 import io.papermc.paper.dialog.DialogResponseView;
-import io.papermc.paper.registry.data.dialog.action.DialogActionCallback;
 import io.paradaux.hibernia.framework.exceptions.BadCommandException;
 import io.paradaux.hibernia.framework.exceptions.ConflictException;
 import io.paradaux.hibernia.framework.exceptions.ExceedsLimitException;
@@ -26,6 +25,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,10 +33,12 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.logging.Level;
@@ -219,6 +221,7 @@ class DialogManagerCoverageTest {
     private BukkitScheduler scheduler;
     private Logger logger;
     private Player player;
+    private PluginManager pluginManager;
     private CoverDialog handler;
 
     @BeforeEach
@@ -235,6 +238,9 @@ class DialogManagerCoverageTest {
         when(plugin.getLogger()).thenReturn(logger);
         when(server.getScheduler()).thenReturn(scheduler);
         when(server.isPrimaryThread()).thenReturn(true);
+        pluginManager = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(pluginManager);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
     }
 
     private DialogManager manager() {
@@ -351,7 +357,7 @@ class DialogManagerCoverageTest {
         flow.open("second");                 // stack: [second, main]
         assertEquals(DialogView.Kind.NOTICE, renderer.last().kind());
 
-        renderer.callbacks.apply(ButtonSpec.back(Text.key("x"))).accept(emptyView(), player);
+        fire(m, renderer.idFor(ButtonSpec.back(Text.key("x"))), emptyView());
         // back popped "second" → re-rendered "main"
         assertEquals(DialogView.Kind.MULTI_ACTION, renderer.last().kind());
     }
@@ -361,7 +367,7 @@ class DialogManagerCoverageTest {
         DialogManager m = manager();
         m.open(player, CoverDialog.class, null);
 
-        renderer.callbacks.apply(ButtonSpec.open(Text.key("x"), "does-not-exist")).accept(emptyView(), player);
+        fire(m, renderer.idFor(ButtonSpec.open(Text.key("x"), "does-not-exist")), emptyView());
         verify(player, atLeastOnce()).sendMessage(any(Component.class));
     }
 
@@ -613,7 +619,11 @@ class DialogManagerCoverageTest {
     }
 
     private void clickAction(DialogManager m, String action, DialogResponseView view) {
-        renderer.callbacks.apply(ButtonSpec.action(Text.key("x"), action)).accept(view, player);
+        fire(m, renderer.idFor(ButtonSpec.action(Text.key("x"), action)), view);
+    }
+
+    private void fire(DialogManager m, net.kyori.adventure.key.Key id, DialogResponseView view) {
+        m.onCustomClick(ClickEvents.click(player, id, view));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -639,22 +649,33 @@ class DialogManagerCoverageTest {
 
     static final class RecordingRenderer implements DialogRenderer {
         final List<DialogView> shown = new ArrayList<>();
-        Function<ButtonSpec, DialogActionCallback> callbacks;
+        Function<ButtonSpec, net.kyori.adventure.key.Key> clickIds;
+        final Map<ButtonSpec, net.kyori.adventure.key.Key> bound = new IdentityHashMap<>();
         Function<Text, Component> text;
         int closes;
 
         @Override
         public void show(Audience viewer, DialogView view,
                          Function<Text, Component> text,
-                         Function<ButtonSpec, DialogActionCallback> callbacks) {
+                         Function<ButtonSpec, net.kyori.adventure.key.Key> clickIds) {
             this.shown.add(view);
             this.text = text;
-            this.callbacks = callbacks;
+            this.clickIds = clickIds;
+            this.bound.clear();
+            // Bind every rendered button up front, exactly as PaperDialogRenderer does.
+            view.buttons().forEach(b -> bound.put(b, clickIds.apply(b)));
+            if (view.exitButton() != null) bound.put(view.exitButton(), clickIds.apply(view.exitButton()));
         }
 
         @Override
         public void close(Audience viewer) {
             this.closes++;
+        }
+
+        /** The click id for a rendered button; a spec not on the screen is bound into the live session. */
+        net.kyori.adventure.key.Key idFor(ButtonSpec button) {
+            net.kyori.adventure.key.Key id = bound.get(button);
+            return id != null ? id : clickIds.apply(button);
         }
 
         DialogView last() {

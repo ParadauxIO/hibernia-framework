@@ -5,7 +5,6 @@ import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
-import io.papermc.paper.registry.data.dialog.action.DialogActionCallback;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.input.DialogInput;
 import io.papermc.paper.registry.data.dialog.input.SingleOptionDialogInput;
@@ -16,8 +15,8 @@ import io.paradaux.hibernia.framework.usher.DialogView;
 import io.paradaux.hibernia.framework.usher.Text;
 import io.paradaux.hibernia.framework.usher.input.DialogInputSpec;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.event.ClickCallback;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,14 +30,12 @@ import java.util.function.Function;
 @Singleton
 public final class PaperDialogRenderer implements DialogRenderer {
 
-    private static final ClickCallback.Options CALLBACK_OPTIONS = ClickCallback.Options.builder().build();
-
     @Override
     public void show(Audience viewer, DialogView view,
                      Function<Text, Component> text,
-                     Function<ButtonSpec, DialogActionCallback> callbacks) {
+                     Function<ButtonSpec, Key> clickIds) {
         DialogBase base = base(view, text);
-        DialogType type = type(view, text, callbacks);
+        DialogType type = type(view, text, clickIds);
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(type));
         viewer.showDialog(dialog);
     }
@@ -120,22 +117,22 @@ public final class PaperDialogRenderer implements DialogRenderer {
     }
 
     private DialogType type(DialogView view, Function<Text, Component> text,
-                            Function<ButtonSpec, DialogActionCallback> callbacks) {
+                            Function<ButtonSpec, Key> clickIds) {
         return switch (view.kind()) {
             case NOTICE -> view.buttons().isEmpty()
                     ? DialogType.notice()
-                    : DialogType.notice(button(view.buttons().get(0), text, callbacks));
+                    : DialogType.notice(button(view.buttons().get(0), text, clickIds));
             case CONFIRMATION -> DialogType.confirmation(
-                    button(view.buttons().get(0), text, callbacks),
-                    button(view.buttons().get(1), text, callbacks));
+                    button(view.buttons().get(0), text, clickIds),
+                    button(view.buttons().get(1), text, clickIds));
             case MULTI_ACTION -> {
                 List<ActionButton> actions = new ArrayList<>(view.buttons().size());
                 for (ButtonSpec spec : view.buttons()) {
-                    actions.add(button(spec, text, callbacks));
+                    actions.add(button(spec, text, clickIds));
                 }
                 MultiActionType.Builder b = DialogType.multiAction(actions).columns(view.columns());
                 if (view.exitButton() != null) {
-                    b.exitAction(button(view.exitButton(), text, callbacks));
+                    b.exitAction(button(view.exitButton(), text, clickIds));
                 }
                 yield b.build();
             }
@@ -143,9 +140,9 @@ public final class PaperDialogRenderer implements DialogRenderer {
     }
 
     private ActionButton button(ButtonSpec spec, Function<Text, Component> text,
-                                Function<ButtonSpec, DialogActionCallback> callbacks) {
+                                Function<ButtonSpec, Key> clickIds) {
         ActionButton.Builder builder = ActionButton.builder(text.apply(spec.label()))
-                .action(DialogAction.customClick(callbacks.apply(spec), CALLBACK_OPTIONS));
+                .action(DialogAction.customClick(clickIds.apply(spec), null));
         if (spec.tooltip() != null) {
             builder.tooltip(text.apply(spec.tooltip()));
         }
