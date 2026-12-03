@@ -33,6 +33,7 @@ public final class DialogFlow {
     private final Object model;
     private final boolean bedrock;
     private final Deque<String> stack = new ArrayDeque<>();
+    private volatile boolean active = true;
 
     DialogFlow(DialogManager manager, Player viewer, Class<? extends DialogHandler> handlerType,
                @Nullable Object model, boolean bedrock) {
@@ -121,5 +122,14 @@ public final class DialogFlow {
 
     Class<? extends DialogHandler> handlerType() {
         return handlerType;
+    }
+
+    /** False once the viewer quit or a newer flow replaced this one; an inactive flow renders nothing. */
+    boolean active() {
+        return active;
+    }
+
+    void invalidate() {
+        active = false;
     }
 }

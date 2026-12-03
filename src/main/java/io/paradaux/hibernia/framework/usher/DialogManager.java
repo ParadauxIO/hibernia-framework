@@ -2,10 +2,10 @@ package io.paradaux.hibernia.framework.usher;
 
 import com.google.inject.Inject;
 import com.google.inject.Injector;
-import com.google.inject.Key;
 import com.google.inject.Singleton;
+import io.papermc.paper.connection.PlayerGameConnection;
 import io.papermc.paper.dialog.DialogResponseView;
-import io.papermc.paper.registry.data.dialog.action.DialogActionCallback;
+import io.papermc.paper.event.player.PlayerCustomClickEvent;
 import io.paradaux.hibernia.framework.commander.CommandManager;
 import io.paradaux.hibernia.framework.exceptions.BadCommandException;
 import io.paradaux.hibernia.framework.exceptions.ConflictException;
@@ -25,16 +25,21 @@ import io.paradaux.hibernia.framework.usher.spi.DialogHandler;
 import io.paradaux.hibernia.framework.usher.spi.InputBinder;
 import lombok.extern.slf4j.Slf4j;
 import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,7 +47,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
 
 /**
@@ -60,12 +67,23 @@ import java.util.logging.Level;
  * <p>Error handling mirrors command dispatch: the framework's HTTP-semantic exceptions thrown from an
  * action render to the viewer through the same {@code hibernia.error.*} message keys; anything else logs
  * a stack trace and shows a generic message.</p>
+ *
+ * <p>Buttons are wired as keyed custom clicks ({@code hibernia:usher/<token>/<index>}) handled by this
+ * manager's {@link PlayerCustomClickEvent} listener, not Paper click callbacks: Paper keeps every
+ * registered callback alive for its full lifetime with no way to invalidate it, which would pin each
+ * flow (and its player and model) in memory long after the dialog was gone (PaperMC/Paper#13236).
+ * Instead the manager keeps exactly one session per viewer — the last screen it rendered — replaced on
+ * every render and dropped on close or quit. A click is honoured only if it carries the current
+ * screen's token, so clicks from a superseded screen are ignored, and each button fires at most once per
+ * render. The listener registers itself on the first {@link #open(Player, Class, Object) open}.</p>
  */
 @Singleton
 @Slf4j
-public class DialogManager {
+public class DialogManager implements Listener {
 
     private static final String DEFAULT_SCREEN = "main";
+    private static final String CLICK_NAMESPACE = "hibernia";
+    private static final String CLICK_PREFIX = "usher/";
     private static final MiniMessage MINI = MiniMessage.miniMessage();
 
     private static final String DEFAULT_NO_PERMISSION = "<red>You don't have permission to do that.</red>";
@@ -79,6 +97,8 @@ public class DialogManager {
     private final Map<Class<?>, HandlerModel> handlers = new LinkedHashMap<>();
     private final BedrockSupport bedrock;
     private final Message message;
+    private final Map<UUID, Session> sessions = new ConcurrentHashMap<>();
+    private volatile boolean listening;
 
     /**
      * Non-Guice constructor (tests, manual wiring). Error messages use built-in MiniMessage defaults and
@@ -114,14 +134,39 @@ public class DialogManager {
     /** Open a specific screen of a handler for {@code viewer}, carrying {@code model}. */
     public DialogFlow open(Player viewer, Class<? extends DialogHandler> handler, String screen, Object model) {
         requireHandler(handler);
+        ensureListening();
         DialogFlow flow = new DialogFlow(this, viewer, handler, model, bedrock.isBedrock(viewer));
         flow.open(screen);
         return flow;
     }
 
+    /**
+     * Routes a button click from a dialog this manager rendered. Clicks with a foreign identifier, from a
+     * configuration-phase connection, from a superseded screen, or on an already-used button are ignored.
+     */
+    @EventHandler
+    public void onCustomClick(PlayerCustomClickEvent event) {
+        Key id = event.getIdentifier();
+        if (!CLICK_NAMESPACE.equals(id.namespace()) || !id.value().startsWith(CLICK_PREFIX)) return;
+        if (!(event.getCommonConnection() instanceof PlayerGameConnection connection)) return;
+        UUID viewer = connection.getPlayer().getUniqueId();
+        DialogResponseView view = event.getDialogResponseView();
+        runMain(() -> handleClick(viewer, id.value(), view));
+    }
+
+    /** Drops the viewer's session and retires its flow so nothing outlives the player. */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        Session session = sessions.remove(event.getPlayer().getUniqueId());
+        if (session != null) {
+            session.flow().invalidate();
+        }
+    }
+
     // ── package-private hooks used by DialogFlow ──────────────────────────────────
 
     void renderScreen(DialogFlow flow, String screenName) {
+        if (!flow.active()) return;
         HandlerModel hm = requireHandler(flow.handlerType());
         Method method = hm.screens.get(screenName);
         if (method == null) {
@@ -154,6 +199,8 @@ public class DialogManager {
     }
 
     void closeFor(DialogFlow flow) {
+        if (!flow.active()) return;   // a superseded flow must not close the newer dialog
+        sessions.computeIfPresent(flow.player().getUniqueId(), (id, s) -> s.flow() == flow ? null : s);
         renderer.close(flow.player());
     }
 
@@ -172,8 +219,15 @@ public class DialogManager {
     // ── rendering ─────────────────────────────────────────────────────────────────
 
     private void show(DialogFlow flow, DialogView view) {
+        if (!flow.active()) return;
         Player viewer = flow.player();
-        renderer.show(viewer, view, text -> resolveText(viewer, text), button -> callbackFor(flow, button));
+        Session session = new Session(flow, Long.toHexString(ThreadLocalRandom.current().nextLong()));
+        renderer.show(viewer, view, text -> resolveText(viewer, text), session::bind);
+        // Publish only once shown: if rendering throws, the client still has the previous screen.
+        Session previous = sessions.put(viewer.getUniqueId(), session);
+        if (previous != null && previous.flow() != flow) {
+            previous.flow().invalidate();   // a newer journey replaced it on the client
+        }
     }
 
     private Component resolveText(Player viewer, Text text) {
@@ -191,19 +245,22 @@ public class DialogManager {
                 : message.component(keyed.key(), keyed.placeholders());
     }
 
-    private DialogActionCallback callbackFor(DialogFlow flow, ButtonSpec button) {
-        return (view, audience) -> {
-            try {
-                switch (button.kind()) {
-                    case CLOSE -> flow.close();
-                    case BACK -> flow.back();
-                    case OPEN -> flow.open(button.target());
-                    case ACTION -> dispatchAction(flow, button.target(), view);
-                }
-            } catch (Exception e) {
-                renderError(flow.player(), e, requireHandler(flow.handlerType()), "button " + button.kind());
+    private void handleClick(UUID viewer, String clickId, DialogResponseView view) {
+        Session session = sessions.get(viewer);
+        if (session == null) return;
+        ButtonSpec button = session.claim(clickId);
+        if (button == null) return;   // stale screen, malformed id, or button already used
+        DialogFlow flow = session.flow();
+        try {
+            switch (button.kind()) {
+                case CLOSE -> flow.close();
+                case BACK -> flow.back();
+                case OPEN -> flow.open(button.target());
+                case ACTION -> dispatchAction(flow, button.target(), view);
             }
-        };
+        } catch (Exception e) {
+            renderError(flow.player(), e, requireHandler(flow.handlerType()), "button " + button.kind());
+        }
     }
 
     private void dispatchAction(DialogFlow flow, String actionName, DialogResponseView view) {
@@ -407,6 +464,15 @@ public class DialogManager {
 
     // ── helpers ───────────────────────────────────────────────────────────────────
 
+    private void ensureListening() {
+        if (listening) return;
+        synchronized (this) {
+            if (listening) return;
+            plugin.getServer().getPluginManager().registerEvents(this, plugin);
+            listening = true;
+        }
+    }
+
     private HandlerModel requireHandler(Class<?> type) {
         HandlerModel hm = handlers.get(type);
         if (hm == null) {
@@ -436,8 +502,49 @@ public class DialogManager {
 
     private static <T> T resolve(Injector injector, Class<T> type, T fallback) {
         if (injector == null) return fallback;
-        var binding = injector.getExistingBinding(Key.get(type));
+        var binding = injector.getExistingBinding(com.google.inject.Key.get(type));
         return binding != null ? binding.getProvider().get() : fallback;
+    }
+
+    /**
+     * The last screen rendered to one viewer: its flow, a per-render token, and the buttons in the order
+     * the renderer bound them. Each button id is {@code hibernia:usher/<token>/<index>}.
+     */
+    private static final class Session {
+        private final DialogFlow flow;
+        private final String token;
+        private final List<ButtonSpec> buttons = new ArrayList<>();
+        private final BitSet used = new BitSet();
+
+        Session(DialogFlow flow, String token) {
+            this.flow = flow;
+            this.token = token;
+        }
+
+        DialogFlow flow() {
+            return flow;
+        }
+
+        synchronized Key bind(ButtonSpec button) {
+            buttons.add(button);
+            return Key.key(CLICK_NAMESPACE, CLICK_PREFIX + token + "/" + (buttons.size() - 1));
+        }
+
+        /** The button for {@code clickId} if it belongs to this render and hasn't fired yet, else null. */
+        synchronized ButtonSpec claim(String clickId) {
+            String rest = clickId.substring(CLICK_PREFIX.length());
+            int slash = rest.indexOf('/');
+            if (slash < 0 || !token.equals(rest.substring(0, slash))) return null;
+            int index;
+            try {
+                index = Integer.parseInt(rest.substring(slash + 1));
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (index < 0 || index >= buttons.size() || used.get(index)) return null;
+            used.set(index);
+            return buttons.get(index);
+        }
     }
 
     /** Indexed metadata for one {@link Dialog @Dialog} handler. */

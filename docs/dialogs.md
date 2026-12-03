@@ -96,6 +96,11 @@ public final class FindCommand implements CommandHandler {
 > Open dialogs on the **main server thread** (as you would any Bukkit UI). `flow.await(...)` already
 > delivers its callback on the main thread, so you don't need to think about threading inside a flow.
 
+A player has one live screen at a time. Opening a new flow for a player replaces the old one, and the
+replaced flow becomes inactive: its navigation calls do nothing. A flow also becomes inactive when its
+player quits. Buttons only respond on the screen that is currently shown, and each button fires once
+per render.
+
 Bind the handler in the bootstrap:
 
 ```java
@@ -296,7 +301,7 @@ send a chat summary instead of a wait-screen) where it matters.
 ## Not yet covered
 
 Registry-backed dialog types — `dialogList` and `serverLinks` — are not wrapped. They require a
-`RegistrySet<Dialog>` of pre-registered dialogs, a different model from the dynamic, callback-driven
+`RegistrySet<Dialog>` of pre-registered dialogs, a different model from the dynamic, per-viewer
 dialogs here. `usher` currently covers `notice`, `confirmation` and `multiAction`, which is what
 gameplay commands use. If you need a registry menu, build it directly against the Paper API.
 
@@ -306,6 +311,13 @@ gameplay commands use. If you need a registry menu, build it directly against th
 `PaperDialogRenderer` (an injected `DialogRenderer`). That means your handler logic — what a screen
 returns and what an action does with its inputs — can be unit-tested with a fake renderer, the way the
 framework's own `DialogManagerTest` does, without a running server.
+
+Buttons are sent as keyed custom clicks (`hibernia:usher/<token>/<index>`) and are not Paper click
+callbacks. `DialogManager` handles them in its own `PlayerCustomClickEvent` listener, which registers
+itself on the first `open`. Paper keeps a click callback for 12 hours and has no way to cancel it
+([PaperMC/Paper#13236](https://github.com/PaperMC/Paper/issues/13236)). Each callback would keep its
+flow, player and model in memory for that long. With keyed clicks, the manager holds one session per
+viewer and drops it on close, on quit, or when the next screen renders.
 
 ---
 

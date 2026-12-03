@@ -8,7 +8,7 @@ plugins {
 
 group = "io.paradaux"
 version = providers.gradleProperty("version")
-    .orElse("1.3.1-SNAPSHOT")
+    .orElse("1.4.0-SNAPSHOT")
     .get()
 
 java {

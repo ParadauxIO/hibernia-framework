@@ -9,7 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > adopted, so moving to `1.2.0` brings **both** the 1.1.0 and 1.2.0 changes. Read both
 > sections — especially the ⚠ behaviour-change notes.
 
-## [Unreleased] — 1.3.1-SNAPSHOT
+## [Unreleased] — 1.4.0-SNAPSHOT
+
+### Fixed
+- **Usher dialog callback leak ([PaperMC/Paper#13236](https://github.com/PaperMC/Paper/issues/13236)).**
+  Dialog buttons were Paper click callbacks. Paper keeps each callback for 12 hours and
+  offers no way to cancel one, so every rendered screen kept its flow, player and model in
+  memory long after the dialog was gone. Buttons are now keyed custom clicks
+  (`hibernia:usher/<token>/<index>`) routed by `DialogManager`'s own
+  `PlayerCustomClickEvent` listener. The listener registers itself on the first `open`.
+  `DialogManager` keeps one session per viewer and drops it on close, on quit, or when
+  the next screen renders.
+  - ⚠ Clicks from a superseded screen are ignored, and each button still fires at most
+    once per render. A flow replaced by a newer `open(...)`, or whose viewer quit, goes
+    inactive: its `open`/`back`/`refresh`/`close` calls (for example from a late `await`
+    completion) do nothing.
+  - ⚠ `DialogRenderer.show(...)` now takes a `Function<ButtonSpec, Key>` of click
+    identifiers instead of `DialogActionCallback`s. This only affects custom renderers.
+
+## [1.3.1] — 2026-10-22
 
 ### Fixed
 - **Curator display inventory ownership.** Reject opens by other viewers and reopening of
