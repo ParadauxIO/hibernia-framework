@@ -75,6 +75,7 @@ public class HelpGenerator {
     public static List<RouteInfo> visible(List<RouteInfo> routes, CommandSender sender, String root) {
         String wanted = root.toLowerCase(Locale.ROOT);
         return routes.stream()
+                .filter(r -> !r.alias() && r.visibility().test(sender))
                 .filter(r -> r.root().toLowerCase(Locale.ROOT).equals(wanted))
                 .filter(r -> r.permission() == null || sender.hasPermission(r.permission()))
                 .sorted(Comparator.comparing(RouteInfo::pattern))

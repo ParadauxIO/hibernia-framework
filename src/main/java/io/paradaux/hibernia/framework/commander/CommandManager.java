@@ -106,6 +106,7 @@ public class CommandManager {
     private final CommandTreeBuilder treeBuilder;
     private final ErrorRenderer errorRenderer;
 
+    private final Map<String, Long> routeCounts = new ConcurrentHashMap<>();
     private volatile List<RouteInfo> routeIndex = List.of();
 
     /**
@@ -145,6 +146,20 @@ public class CommandManager {
 
         this.treeBuilder = new CommandTreeBuilder(plugin, this::resolverFor, this::executeBinding);
         this.errorRenderer = new ErrorRenderer(plugin, injector);
+    }
+
+    /**
+     * Optional per-argument Brigadier providers. Bind a map named
+     * {@code hibernia.suggestions} with keys such as {@code firm account transfer <firm> <from>}.
+     * Keys end at the completed argument, regardless of optional tails. Any registered
+     * root spelling applies to all aliases. An empty provider result is authoritative.
+     *
+     * @param providers contextual suggestions for this plugin
+     */
+    @Inject(optional = true)
+    void configureSuggestions(@com.google.inject.name.Named("hibernia.suggestions")
+                              Map<String, SuggestionProvider<CommandSourceStack>> providers) {
+        treeBuilder.configureSuggestions(providers);
     }
 
     /**
@@ -196,6 +211,15 @@ public class CommandManager {
 
             this.routeIndex = List.copyOf(index);
         });
+    }
+
+    /**
+     * Dispatch attempts after parsing and permission checks, by handler and declared pattern.
+     * Allows a compatibility spelling to be measured without storing user input or identities.
+     * Counts reset with this plugin instance.
+     */
+    public Map<String, Long> routeUsage() {
+        return Map.copyOf(routeCounts);
     }
 
     /**
@@ -259,15 +283,17 @@ public class CommandManager {
             spec.routesSeen.putAll(staged);
             spec.argKinds.putAll(stagedKinds);
 
-            // Phase 3 — mutate the tree. Nothing below should throw.
+            // Preserve all spellings in the index, but teach only the first route of each method.
+            Set<Method> shown = new HashSet<>();
             for (RouteBinding b : bindings) {
                 treeBuilder.warnOnAmbiguousSiblings(spec, b, rootLabel);
                 if (b.path.isEmpty()) {
                     spec.builder.executes(ctx -> executeBinding(ctx, b));
                 } else {
-                    treeBuilder.addSegments(spec.builder, b, 0, classPerm);
+                    treeBuilder.addSegments(spec.builder, b, 0, classPerm, spec.descendants, cmdAnn.value());
                 }
-                index.add(new RouteInfo(rootLabel, b.rawPattern, b.description, b.permission, b.async));
+                index.add(new RouteInfo(rootLabel, b.rawPattern, b.description, b.permission, b.async, !shown.add(b.method),
+                        sender -> b.visible(sender, classPerm)));
             }
         }
     }
@@ -283,6 +309,7 @@ public class CommandManager {
         Runnable task = () -> {
             try {
                 Object[] invokeArgs = extractArguments(context, binding, sender);
+                routeCounts.merge(binding.describe(), 1L, Long::sum);
                 binding.method.invoke(binding.instance, invokeArgs);
             } catch (IllegalArgumentException iae) {
                 errorRenderer.invalidArgument(sender, iae);

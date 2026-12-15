@@ -13,6 +13,18 @@ package io.paradaux.hibernia.framework.commander;
  * @param permission  the effective permission gating the route (method-level
  *                    {@code @Permission}, falling back to class-level), or {@code null}
  * @param async       whether the route is dispatched off the main thread ({@code @Async})
+ * @param visibility sender and group checks for discovery
+ * @param alias       additional spelling of a method's first route, retained for dispatch and tooling
  */
-public record RouteInfo(String root, String pattern, String description, String permission, boolean async) {
+public record RouteInfo(String root, String pattern, String description, String permission, boolean async,
+                        boolean alias, java.util.function.Predicate<org.bukkit.command.CommandSender> visibility) {
+    /** Construct a route without additional visibility requirements. */
+    public RouteInfo(String root, String pattern, String description, String permission, boolean async, boolean alias) {
+        this(root, pattern, description, permission, async, alias, sender -> true);
+    }
+
+    /** Construct a primary route with the original five-argument API. */
+    public RouteInfo(String root, String pattern, String description, String permission, boolean async) {
+        this(root, pattern, description, permission, async, false);
+    }
 }

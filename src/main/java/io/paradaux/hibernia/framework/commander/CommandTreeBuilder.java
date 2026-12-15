@@ -16,6 +16,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Objects;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -37,6 +42,11 @@ final class CommandTreeBuilder {
     private final JavaPlugin plugin;
     private final Function<Class<?>, ParameterResolver<?>> resolverLookup;
     private final BindingExecutor executor;
+    private Map<String, SuggestionProvider<CommandSourceStack>> providers = Map.of();
+
+    void configureSuggestions(Map<String, SuggestionProvider<CommandSourceStack>> providers) {
+        this.providers = Map.copyOf(providers);
+    }
 
     CommandTreeBuilder(JavaPlugin plugin, Function<Class<?>, ParameterResolver<?>> resolverLookup,
                        BindingExecutor executor) {
@@ -115,6 +125,11 @@ final class CommandTreeBuilder {
 
     void addSegments(ArgumentBuilder<CommandSourceStack, ?> parent,
                      RouteBinding binding, int depth, String classPerm) {
+        addSegments(parent, binding, depth, classPerm, new HashMap<>(), new String[0]);
+    }
+
+    void addSegments(ArgumentBuilder<CommandSourceStack, ?> parent, RouteBinding binding, int depth,
+                     String classPerm, Map<String, List<Predicate<CommandSender>>> descendants, String[] roots) {
         if (depth >= binding.path.size()) {
             parent.executes(ctx -> executor.execute(ctx, binding));
             return;
@@ -128,6 +143,13 @@ final class CommandTreeBuilder {
             parent.executes(ctx -> executor.execute(ctx, binding));
         }
 
+        // Brigadier retains the first node when paths merge. Share the complete
+        // set of viable descendants so registration order cannot hide a sibling.
+        List<Predicate<CommandSender>> routes = descendants.computeIfAbsent(pathKey(binding.path, depth + 1),
+                ignored -> new ArrayList<>());
+        routes.add(sender -> binding.visible(sender, classPerm));
+        Predicate<CommandSourceStack> visible = src -> routes.stream().anyMatch(r -> r.test(src.getSender()));
+
         ArgumentBuilder<CommandSourceStack, ?> child;
         if (segment.literal()) {
             child = Commands.literal(segment.token());
@@ -136,17 +158,23 @@ final class CommandTreeBuilder {
             Param param = RouteBinder.findParamByName(binding.params, segment.token());
             RequiredArgumentBuilder<CommandSourceStack, ?> argBuilder =
                     createArgumentBuilder(segment.token(), param);
-            argBuilder.suggests(createArgumentSuggestionProvider(param));
+            String suffix = binding.path.subList(0, depth + 1).stream()
+                    .map(s -> s.literal() ? s.token() : "<" + s.token() + ">")
+                    .collect(Collectors.joining(" "));
+            SuggestionProvider<CommandSourceStack> provider = Arrays.stream(roots)
+                    .map(root -> providers.get(root + " " + suffix))
+                    .filter(Objects::nonNull).findFirst()
+                    .orElseGet(() -> createArgumentSuggestionProvider(param));
+            argBuilder.suggests((ctx, builder) -> visible.test(ctx.getSource())
+                    ? provider.getSuggestions(ctx, builder) : builder.buildFuture());
             child = argBuilder;
         }
 
-        if (depth == 0 && classPerm != null) {
-            child.requires(src -> src.getSender().hasPermission(classPerm));
-        }
+        child.requires(visible);
         if (depth == binding.path.size() - 1) {
             child.executes(ctx -> executor.execute(ctx, binding));
         } else {
-            addSegments(child, binding, depth + 1, classPerm);
+            addSegments(child, binding, depth + 1, classPerm, descendants, roots);
         }
         parent.then(child);
     }
@@ -185,7 +213,7 @@ final class CommandTreeBuilder {
                     ? resolver.suggestions(input, sender)
                     : List.of();
 
-            if (suggestions.isEmpty()) {
+            if (suggestions.isEmpty() && (providers.isEmpty() || resolver != null)) {
                 builder.suggest(param.optional ? "[" + param.name + "]" : "<" + param.name + ">");
             } else {
                 for (String s : suggestions) builder.suggest(s);
