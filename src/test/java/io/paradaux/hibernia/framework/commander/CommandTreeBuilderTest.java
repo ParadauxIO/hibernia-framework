@@ -38,6 +38,12 @@ class CommandTreeBuilderTest {
     private CommandTreeBuilder builder;
 
     static class Handler {
+        @Route("move <firm> <id>")
+        public void move(@Arg("firm") String firm, @Arg("id") int id) {}
+
+        @Route("move list")
+        public void list() {}
+
         @Route("<x>")
         public void argX(@Arg("x") String x) {
         }
@@ -100,6 +106,39 @@ class CommandTreeBuilderTest {
         builder.warnOnAmbiguousSiblings(spec, bind("argX", String.class), "root");
         builder.warnOnAmbiguousSiblings(spec, bind("argX", String.class), "root");
         verify(logger, org.mockito.Mockito.never()).warning(contains("Ambiguous"));
+    }
+
+    @Test
+    void contextProviderKeepsIntegerParsingAndHonoursPermissionsOnSharedPaths() throws Exception {
+        var root = Commands.literal("db");
+        var spec = new RootSpec(root);
+        builder.configureSuggestions(java.util.Map.of("firm move <firm> <id>", (ctx, b) -> {
+            if (ctx.getArgument("firm", String.class).equals("Acme")) {
+                b.suggest("41", new com.mojang.brigadier.LiteralMessage("Operating"));
+            }
+            return b.buildFuture();
+        }));
+        String[] roots = {"db", "firm"};
+        builder.addSegments(root, bind("list"), 0, "list", spec.descendants, roots);
+        builder.addSegments(root, bind("move", String.class, int.class), 0, "move", spec.descendants, roots);
+        var dispatcher = new com.mojang.brigadier.CommandDispatcher<CommandSourceStack>();
+        var node = dispatcher.register(root);
+        var source = mock(CommandSourceStack.class);
+        var sender = mock(org.bukkit.command.CommandSender.class);
+        when(source.getSender()).thenReturn(sender);
+        when(sender.hasPermission("move")).thenReturn(true);
+        assertTrue(node.getChild("move").canUse(source));
+        var parsed = dispatcher.parse("db move Acme 4", source);
+        var matches = dispatcher.getCompletionSuggestions(parsed).join().getList();
+        org.junit.jupiter.api.Assertions.assertEquals(1, matches.size());
+        org.junit.jupiter.api.Assertions.assertEquals("db move Acme 41", matches.getFirst().apply("db move Acme 4"));
+        org.junit.jupiter.api.Assertions.assertEquals("Operating", matches.getFirst().getTooltip().getString());
+        assertTrue(dispatcher.getCompletionSuggestions(dispatcher.parse("db move Other ", source)).join().isEmpty());
+        org.junit.jupiter.api.Assertions.assertEquals(1, dispatcher.execute("db move Acme 41", source));
+        when(sender.hasPermission("move")).thenReturn(false);
+        when(sender.hasPermission("list")).thenReturn(true);
+        assertTrue(node.getChild("move").canUse(source));
+        assertTrue(dispatcher.getCompletionSuggestions(parsed).join().isEmpty());
     }
 
     @Test

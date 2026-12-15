@@ -34,6 +34,14 @@ class RouteBinding {
         this.async = method.isAnnotationPresent(Async.class);
     }
 
+    boolean visible(org.bukkit.command.CommandSender sender, String classPermission) {
+        return (classPermission == null || sender.hasPermission(classPermission))
+                && (permission == null || sender.hasPermission(permission))
+                && params.stream().noneMatch(p -> p.sender && !p.type.isInstance(sender))
+                && (!(instance instanceof io.paradaux.hibernia.framework.commander.spi.RouteVisibility guard)
+                    || guard.visible(sender, rawPattern));
+    }
+
     /** Human-readable identifier for diagnostics (conflict messages, error logging). */
     String describe() {
         return method.getDeclaringClass().getSimpleName() + "#" + method.getName()

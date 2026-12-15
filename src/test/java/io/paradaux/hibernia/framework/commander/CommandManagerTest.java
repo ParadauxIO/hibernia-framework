@@ -493,6 +493,7 @@ class CommandManagerTest {
         assertEquals(1, result);
         assertTrue(taskRan.get());
         assertTrue(handler.asyncCalled);
+        assertEquals(java.util.Map.of("TestHandler#runAsync (route 'async')", 1L), manager.routeUsage());
     }
 
     @Test

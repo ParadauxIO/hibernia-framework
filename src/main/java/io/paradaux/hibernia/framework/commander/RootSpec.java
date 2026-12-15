@@ -3,6 +3,9 @@ package io.paradaux.hibernia.framework.commander;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 
+import org.bukkit.command.CommandSender;
+import java.util.List;
+import java.util.function.Predicate;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -15,6 +18,7 @@ final class RootSpec {
     final Map<String, String> routesSeen = new HashMap<>();
     final Map<String, ArgKind> argKinds = new HashMap<>();
     final Map<String, String> argChildAt = new HashMap<>();
+    final Map<String, List<Predicate<CommandSender>>> descendants = new HashMap<>();
     boolean openAccess;
     String description = "";
 

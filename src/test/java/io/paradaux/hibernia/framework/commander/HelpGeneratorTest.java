@@ -24,6 +24,13 @@ class HelpGeneratorTest {
         return new RouteInfo(root, pattern, description, permission, false);
     }
 
+    @Test
+    void helpShowsOnlyPrimarySpellingOfAnAction() {
+        var primary = route("firm", "staff invite", "Invite", null);
+        var alias = new RouteInfo("firm", "hire", "Invite", null, false, true);
+        assertEquals(List.of(primary), HelpGenerator.visible(List.of(alias, primary), allowAll(), "firm"));
+    }
+
     private static CommandSender allowAll() {
         CommandSender s = mock(CommandSender.class);
         lenient().when(s.hasPermission(anyString())).thenReturn(true);

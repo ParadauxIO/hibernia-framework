@@ -31,6 +31,6 @@ public class OfflinePlayerResolver implements ParameterResolver<OfflinePlayer> {
     }
 
     public List<String> suggestions(String prefix, CommandSender sender) {
-        return Bukkit.getOnlinePlayers().stream().map(Player::getName).filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))).limit(20).toList();
+        return Bukkit.getOnlinePlayers().stream().filter(p -> !(sender instanceof Player viewer) || viewer.canSee(p)).map(Player::getName).filter(n -> n.toLowerCase(Locale.ROOT).startsWith(prefix.toLowerCase(Locale.ROOT))).limit(20).toList();
     }
 }
